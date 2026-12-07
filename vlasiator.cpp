@@ -1362,7 +1362,7 @@ int simulate(int argn,char* args[]) {
          diffusionTimer.stop(computedCells, "Cells");
       }
 
-      // Experiment: Hermite round trip of every VDF (forward transform and hybrid reconstruction, no moment rescaling),
+      // Experiment: Hermite round trip of every VDF (forward transform and hybrid reconstruction rescaled to the stored density),
       // only on the step right before a bulk file is written, so the file holds the reconstructed VDFs. The write
       // loop at the top of the next step tests P::t, which by then is P::t + P::dt: the same test is done here.
       // Done before the post-acceleration boundary conditions and before the moments below are computed, so that the

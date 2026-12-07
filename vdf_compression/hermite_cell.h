@@ -47,12 +47,13 @@ struct RoundTripStats {
 //     sparseMinValue) and the block mask: a block has content if any of its cells is inside the contour, and every
 //     block within the population's sparse blockAddWidthV blocks of a content block is kept whole (all 26 directions);
 //   - inside the mask the core (inside the contour) is reconstructed with the plain series and the halo (inside the
-//     mask, outside the contour) with the Cesaro values; everything outside the mask is zero.
+//     mask, outside the contour) with the Cesaro values; everything outside the mask is zero;
+//   - the kept values are rescaled to the stored density sum(c^2) / (1 - delta^2), delta the transform's final error
+//     (adjustVelocityBlocks below can still drop blocks under the sparsity threshold).
 // Both series are evaluated on the whole velocity mesh; the mask sets the boundary. The cell's blocks are replaced by the
 // blocks of the mask. The forward transform is compute_hermite_cell(), so what is reconstructed is what a file holds. The caller must then run adjustVelocityBlocks(mpiGrid, cells, true, popID) (grid.h), which applies
 // Vlasiator's sparsity rule including the spatial neighbours and re-synchronizes the block lists of the ghost copies on
-// the other ranks (without it the next translation can abort in the block exchange). Moments are not rescaled. Not
-// supported in GPU builds.
+// the other ranks (without it the next translation can abort in the block exchange). Not supported in GPU builds.
 RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
                                  const std::vector<spatial_cell::SpatialCell*>& cells, unsigned int popID, int max_order,
                                  double tolerance);

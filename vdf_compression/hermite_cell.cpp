@@ -128,10 +128,12 @@ struct KeptBlocks {
 };
 
 // Hybrid reconstruction (see hermite_roundtrip in hermite_cell.h): the Cesaro mean gives the sparsity contour and the
-// block mask; core (inside the contour) = plain series, halo (inside the mask, outside the contour) = Cesaro values.
-bool hybrid_blocks(const hermite::Spectrum& spectrum, const MeshGrid& mesh, const std::array<double, 3>& u, double vth,
-                   double threshold, int width, KeptBlocks& out) {
+// block mask; core (inside the contour) = plain series, halo (inside the mask, outside the contour) = Cesaro values;
+// the kept values are rescaled to the stored density sum(c^2) / (1 - delta^2).
+bool hybrid_blocks(const hermite::Spectrum& spectrum, double delta, const MeshGrid& mesh, const std::array<double, 3>& u,
+                   double vth, double threshold, int width, KeptBlocks& out) {
    if (mesh.shape[0] % WID || mesh.shape[1] % WID || mesh.shape[2] % WID) return false; // the mesh is made of blocks
+   if (!(delta >= 0.0 && delta < 1.0)) return false;
    const BlockCube b(mesh);
 
    // Plain and Cesaro series share the basis functions.
@@ -143,6 +145,7 @@ bool hybrid_blocks(const hermite::Spectrum& spectrum, const MeshGrid& mesh, cons
    const std::vector<double>& ces = sets[1];
 
    const std::vector<char> keep = dilate(b, blocks_with_content(b, ces, threshold), width);
+   double sum_f = 0.0;
    b.for_each_block([&](std::size_t bx, std::size_t by, std::size_t bz) {
       if (!keep[b.block(bx, by, bz)]) return;
       out.index.push_back({static_cast<vmesh::GlobalID>(bx), static_cast<vmesh::GlobalID>(by), static_cast<vmesh::GlobalID>(bz)});
@@ -150,9 +153,20 @@ bool hybrid_blocks(const hermite::Spectrum& spectrum, const MeshGrid& mesh, cons
          for (std::size_t j = 0; j < WID; ++j)
             for (std::size_t i = 0; i < WID; ++i) {
                const std::size_t c = b.cell(bx, by, bz, i, j, k);
-               out.data.push_back(static_cast<Realf>(ces[c] >= threshold ? rec[c] : ces[c]));
+               const double f = ces[c] >= threshold ? rec[c] : ces[c];
+               sum_f += f;
+               out.data.push_back(static_cast<Realf>(f));
             }
    });
+
+   // Rescale to the stored density.
+   double sum_c2 = 0.0;
+   for (const double c : spectrum.coeffs) sum_c2 += c * c;
+   const double n = sum_c2 / (1.0 - delta * delta);
+   const double dv3 = mesh.dv[0] * mesh.dv[1] * mesh.dv[2];
+   if (!(sum_f > 0.0)) return false;
+   const double scale = n / (sum_f * dv3);
+   for (Realf& v : out.data) v = static_cast<Realf>(v * scale);
    return true;
 }
 
@@ -171,7 +185,8 @@ const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, in
    const std::array<double, 3> u{cell->meta[0], cell->meta[1], cell->meta[2]};
 
    KeptBlocks kept;
-   if (!hybrid_blocks(spectrum, mesh, u, cell->meta[3], threshold, width, kept)) return "the hybrid reconstruction failed";
+   if (!hybrid_blocks(spectrum, cell->meta[4], mesh, u, cell->meta[3], threshold, width, kept))
+      return "the hybrid reconstruction failed";
    std::vector<vmesh::GlobalID> gids;
    for (auto& idx : kept.index) gids.push_back(sc->get_velocity_block(popID, idx.data()));
    if (gids.empty()) return "no velocity block is left after the reconstruction";
