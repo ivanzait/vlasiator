@@ -1362,10 +1362,19 @@ int simulate(int argn,char* args[]) {
          diffusionTimer.stop(computedCells, "Cells");
       }
 
-      // Experiment: Hermite round trip of every VDF (forward transform and hybrid reconstruction, no moment rescaling).
+      // Experiment: Hermite round trip of every VDF (forward transform and hybrid reconstruction, no moment rescaling),
+      // only on the step right before a bulk file is written, so the file holds the reconstructed VDFs. The write
+      // loop at the top of the next step tests P::t, which by then is P::t + P::dt: the same test is done here.
       // Done before the post-acceleration boundary conditions and before the moments below are computed, so that the
       // fields see the round-tripped VDFs.
-      if (P::hermite_roundtrip) {
+      bool bulkWriteNext = false;
+      for (uint i = 0; i < P::systemWriteTimeInterval.size(); i++) {
+         if (P::systemWriteTimeInterval[i] >= 0.0 &&
+             P::t + P::dt >= P::systemWrites[i] * P::systemWriteTimeInterval[i] - DT_EPSILON) {
+            bulkWriteNext = true;
+         }
+      }
+      if (P::hermite_roundtrip && bulkWriteNext) {
          phiprof::Timer roundtripTimer {"Hermite round trip"};
          std::vector<spatial_cell::SpatialCell*> rtCells;
          rtCells.reserve(cells.size());
