@@ -94,11 +94,27 @@ std::vector<double> reconstruct(const Spectrum& spectrum, const Grid& grid, doub
 // `coeffs` is in the canonical order with n_coeffs(order) entries (size mismatch -> returned unchanged).
 std::vector<double> cesaro_coeffs(const std::vector<double>& coeffs, int order);
 
+// Riesz mean of order k >= 0: coefficient of shell s weighted by ((N - s) / N)^k, N = order (k = 1: cesaro_coeffs,
+// k = 0: the series itself). Size mismatch -> returned unchanged.
+std::vector<double> riesz_coeffs(const std::vector<double>& coeffs, int order, double k);
+
+// Lower bound of the Riesz order: the 3D localisation index (3d - 2) / 6 of Riesz means of Hermite expansions
+// (Thangavelu 1989). Below it the series rings far from the VDF at high order.
+inline constexpr double RIESZ_K_MIN = 7.0 / 6.0;
+
+// Riesz order from the stored spectrum (port of faiser tools/inverse.py riesz_order): level spectrum E[s] = sum of c^2
+// over shell s, P[s] = E[s] + E[s+1], beta = ln(mean P over s < N/2 / mean P over N/2 <= s < N-1) / ln 3, and k >=
+// RIESZ_K_MIN solves (k + 2) ln(k + 3/2) = ln sqrt(f_max / threshold) - (beta / 2) ln N (bisection). f_max: maximum of
+// the plain series f = g^2; threshold: the sparsity threshold. Returns RIESZ_K_MIN for order < 4, a size mismatch or
+// inputs that give no finite right-hand side.
+double riesz_order(const std::vector<double>& coeffs, int order, double f_max, double threshold);
+
 // reconstruct() for several coefficient sets that share order, vth, u and grid with `base` (its own coeffs are not
 // used): the basis functions are computed once. Result k belongs to coeff_sets[k]; a set of the wrong size gives a
-// zero cube.
+// zero cube. square = false returns the signed series g instead of f = g^2.
 std::vector<std::vector<double>> reconstruct_sets(const Spectrum& base, const std::vector<std::vector<double>>& coeff_sets,
-                                                  const Grid& grid, double vth, const std::array<double, 3>& u);
+                                                  const Grid& grid, double vth, const std::array<double, 3>& u,
+                                                  bool square = true);
 
 // ---- Cubic API: [-vlim, vlim]^3 sampled with vlen^3 cells (thin wrappers over the Grid API) ----
 

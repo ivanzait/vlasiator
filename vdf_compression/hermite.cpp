@@ -275,8 +275,51 @@ std::vector<double> cesaro_coeffs(const std::vector<double>& coeffs, int order) 
    return out;
 }
 
+std::vector<double> riesz_coeffs(const std::vector<double>& coeffs, int order, double k) {
+   if (order <= 0 || coeffs.size() != n_coeffs(order)) return coeffs;
+   std::vector<double> out(coeffs);
+   std::size_t i = 0;
+   for (int s = 0; s < order; ++s) {
+      const double w = std::pow(static_cast<double>(order - s) / order, k);
+      for (int l = 0; l <= s; ++l)
+         for (int m = 0; m <= s - l; ++m) out[i++] *= w;
+   }
+   return out;
+}
+
+double riesz_order(const std::vector<double>& coeffs, int order, double f_max, double threshold) {
+   if (order < 4 || coeffs.size() != n_coeffs(order)) return RIESZ_K_MIN;
+   // Level spectrum E[s]; shell s holds (s + 1)(s + 2) / 2 coefficients in the canonical order.
+   std::vector<double> E(order, 0.0);
+   std::size_t i = 0;
+   for (int s = 0; s < order; ++s)
+      for (std::size_t j = 0; j < static_cast<std::size_t>(s + 1) * (s + 2) / 2; ++j, ++i) E[s] += coeffs[i] * coeffs[i];
+   // Parity-paired P[s] = E[s] + E[s + 1], s = 0 .. N-2, averaged over s < N/2 and N/2 <= s < N-1.
+   const int half = order / 2;
+   double lo = 0.0, hi = 0.0;
+   for (int s = 0; s < half; ++s) lo += E[s] + E[s + 1];
+   for (int s = half; s < order - 1; ++s) hi += E[s] + E[s + 1];
+   lo /= half;
+   hi /= order - 1 - half;
+   const double beta = std::log(lo / hi) / std::log(3.0);
+   const double rhs = 0.5 * std::log(f_max / threshold) - 0.5 * beta * std::log(static_cast<double>(order));
+   auto lhs = [](double k) { return (k + 2.0) * std::log(k + 1.5); }; // increasing in k
+   if (!std::isfinite(rhs) || !(rhs > lhs(RIESZ_K_MIN))) return RIESZ_K_MIN;
+   double a = RIESZ_K_MIN, b = 2.0 * RIESZ_K_MIN;
+   while (lhs(b) < rhs) {
+      a = b;
+      b *= 2.0;
+   }
+   for (int it = 0; it < 100; ++it) {
+      const double m = 0.5 * (a + b);
+      if (lhs(m) < rhs) a = m; else b = m;
+   }
+   return 0.5 * (a + b);
+}
+
 std::vector<std::vector<double>> reconstruct_sets(const Spectrum& base, const std::vector<std::vector<double>>& coeff_sets,
-                                                  const Grid& grid, double vth, const std::array<double, 3>& u) {
+                                                  const Grid& grid, double vth, const std::array<double, 3>& u,
+                                                  bool square) {
    std::vector<std::vector<double>> out(coeff_sets.size());
    if (!valid(grid)) return out;
    const int order = base.order_used;
@@ -294,7 +337,8 @@ std::vector<std::vector<double>> reconstruct_sets(const Spectrum& base, const st
          continue;
       }
       out[k] = series_cube(coeff_sets[k], order, grid, Hx, Hy, Hz);
-      for (double& v : out[k]) v *= v; // f = g^2
+      if (square)
+         for (double& v : out[k]) v *= v; // f = g^2
    }
    return out;
 }

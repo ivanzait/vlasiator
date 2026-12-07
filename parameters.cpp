@@ -246,6 +246,7 @@ Real P::octree_tolerance;
 int P::hermite_max_order;
 Real P::hermite_tolerance;
 bool P::hermite_roundtrip;
+std::string P::hermite_reconstruction;
 std::string P::mlpLayer;
 Real P::compression_interval;
 bool P::doCompress=false;
@@ -584,7 +585,8 @@ bool P::addParameters() {
    RP::add<Real>("Asterix.octree_tolerance", string("OCTREE Compression reconstruction tolerance"),P::octree_tolerance,1e-3);
    RP::add<int>("Asterix.hermite_max_order", string("HERMITE output: maximum number of Hermite shells (>= 3)"),P::hermite_max_order,26);
    RP::add<Real>("Asterix.hermite_tolerance", string("HERMITE output: target Parseval relative L2 error of the adaptive transform (> 0)"),P::hermite_tolerance,0.1);
-   RP::add<bool>("Asterix.hermite_roundtrip", string("Experiment: on the step right before each bulk file is written, after the Vlasov acceleration, replace each VDF by its Hermite round trip: forward transform and hybrid reconstruction (Cesaro-mean sparsity contour and block mask, plain series in the core, Cesaro values in the halo); moments are not rescaled. Uses Asterix.hermite_max_order and Asterix.hermite_tolerance. Not supported in GPU builds."),P::hermite_roundtrip,false);
+   RP::add<bool>("Asterix.hermite_roundtrip", string("Experiment: on the step right before each bulk file is written, after the Vlasov acceleration, replace each VDF by its Hermite round trip: forward transform and the reconstruction chosen by Asterix.hermite_reconstruction. Uses Asterix.hermite_max_order and Asterix.hermite_tolerance. Not supported in GPU builds."),P::hermite_roundtrip,false);
+   RP::add<string>("Asterix.hermite_reconstruction", string("Reconstruction of the Hermite round trip: riesz (Riesz mean of order k >= 7/6 from the spectral slope gives the block mask from its positive part; plain series where the Riesz mean is above the noise level of the series, Riesz mean below; rescaled to the stored density) or hybrid (Cesaro-mean sparsity contour and block mask, plain series in the core, Cesaro values in the halo, no rescaling)."),P::hermite_reconstruction,"riesz");
    RP::add<std::size_t>("Asterix.max_epochs", string("Max MLP epochs"),P::mlp_max_epochs,50);
    RP::add<std::size_t>("Asterix.fourier_order", string("Fourier Feature Order"),P::mlp_fourier_order,32);
    RP::add<Real>("Asterix.interval", string("Compression interval in seconds [Deprecated]"),P::compression_interval,1.0);
@@ -992,10 +994,12 @@ void Parameters::getParameters() {
       #else
       const bool gpuOk = true;
       #endif
-      if (P::hermite_max_order < 3 || !(P::hermite_tolerance > 0.0) || !gpuOk) {
+      const bool reconstructionOk = P::hermite_reconstruction == "riesz" || P::hermite_reconstruction == "hybrid";
+      if (P::hermite_max_order < 3 || !(P::hermite_tolerance > 0.0) || !gpuOk || !reconstructionOk) {
          if (myRank==MASTER_RANK) {
             std::cerr << "ERROR: Asterix.hermite_roundtrip needs Asterix.hermite_max_order >= 3 (got " << P::hermite_max_order
-                      << ") and Asterix.hermite_tolerance > 0 (got " << P::hermite_tolerance
+                      << "), Asterix.hermite_tolerance > 0 (got " << P::hermite_tolerance
+                      << ") and Asterix.hermite_reconstruction riesz or hybrid (got " << P::hermite_reconstruction
                       << "); it is not supported in GPU builds." << std::endl;
          }
          MPI_Barrier(MPI_COMM_WORLD);

@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <iostream>
+#include <numbers>
 
 #include "../common.h"
 #include "../object_wrapper.h"
@@ -156,8 +158,64 @@ bool hybrid_blocks(const hermite::Spectrum& spectrum, const MeshGrid& mesh, cons
    return true;
 }
 
+// Riesz reconstruction (see hermite_roundtrip in hermite_cell.h; port of faiser tools/inverse.py reconstruct). delta: the
+// Parseval delta of the stored spectrum. k_riesz returns the Riesz order used.
+bool riesz_blocks(const hermite::Spectrum& spectrum, double delta, const MeshGrid& mesh, const std::array<double, 3>& u,
+                  double vth, double threshold, int width, KeptBlocks& out, double& k_riesz) {
+   if (mesh.shape[0] % WID || mesh.shape[1] % WID || mesh.shape[2] % WID) return false; // the mesh is made of blocks
+   if (!(delta >= 0.0 && delta < 1.0) || !(threshold > 0.0)) return false;
+   const BlockCube b(mesh);
+   const std::size_t n_cells = b.nx * b.ny * b.nbz * WID;
+   const int N = spectrum.order_used;
+
+   // Plain series g_p (signed); its maximum sets the Riesz order.
+   const auto plain = hermite::reconstruct_sets(spectrum, {spectrum.coeffs}, mesh, vth, u, false);
+   if (plain.size() != 1 || plain[0].size() != n_cells) return false;
+   const std::vector<double>& gp = plain[0];
+   double gmax = 0.0;
+   for (const double g : gp) gmax = std::max(gmax, std::fabs(g));
+   k_riesz = hermite::riesz_order(spectrum.coeffs, N, gmax * gmax, threshold);
+
+   // Riesz mean g_w (signed).
+   const auto windowed = hermite::reconstruct_sets(spectrum, {hermite::riesz_coeffs(spectrum.coeffs, N, k_riesz)}, mesh,
+                                                   vth, u, false);
+   if (windowed.size() != 1 || windowed[0].size() != n_cells) return false;
+   const std::vector<double>& gw = windowed[0];
+
+   // Stored density and noise level of the series.
+   double sum_c2 = 0.0;
+   for (const double c : spectrum.coeffs) sum_c2 += c * c;
+   const double n = sum_c2 / (1.0 - delta * delta);
+   const double radius = std::numbers::sqrt2 * vth * std::sqrt(2.0 * N);
+   const double e2 = delta * delta * n / (4.0 / 3.0 * std::numbers::pi * radius * radius * radius);
+
+   // Mask from the positive windowed series, values from the plain series above e_delta^2 and the windowed one below.
+   const std::vector<char> keep = dilate(b, blocks_with_content(b, gw, std::sqrt(threshold)), width);
+   double sum_f = 0.0;
+   b.for_each_block([&](std::size_t bx, std::size_t by, std::size_t bz) {
+      if (!keep[b.block(bx, by, bz)]) return;
+      out.index.push_back({static_cast<vmesh::GlobalID>(bx), static_cast<vmesh::GlobalID>(by), static_cast<vmesh::GlobalID>(bz)});
+      for (std::size_t k = 0; k < WID; ++k)
+         for (std::size_t j = 0; j < WID; ++j)
+            for (std::size_t i = 0; i < WID; ++i) {
+               const std::size_t c = b.cell(bx, by, bz, i, j, k);
+               const double fw = gw[c] * gw[c];
+               const double f = fw >= e2 ? gp[c] * gp[c] : fw;
+               sum_f += f;
+               out.data.push_back(static_cast<Realf>(f));
+            }
+   });
+
+   // Rescale to the stored density.
+   const double dv3 = mesh.dv[0] * mesh.dv[1] * mesh.dv[2];
+   if (!(sum_f > 0.0)) return false;
+   const double scale = n / (sum_f * dv3);
+   for (Realf& v : out.data) v = static_cast<Realf>(v * scale);
+   return true;
+}
+
 // Round trip of one simulated cell. Returns nullptr on success, otherwise the reason why the cell could not be compressed.
-const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, int max_order, double tolerance,
+const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, int max_order, double tolerance, bool riesz,
                            double threshold, int width, const MeshGrid& mesh, RoundTripStats& st) {
    const std::size_t blocksBefore = sc->get_number_of_velocity_blocks(popID);
    if (blocksBefore == 0) return "the cell has no velocity blocks";
@@ -171,7 +229,13 @@ const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, in
    const std::array<double, 3> u{cell->meta[0], cell->meta[1], cell->meta[2]};
 
    KeptBlocks kept;
-   if (!hybrid_blocks(spectrum, mesh, u, cell->meta[3], threshold, width, kept)) return "the hybrid reconstruction failed";
+   double k_riesz = 0.0;
+   if (riesz) {
+      if (!riesz_blocks(spectrum, cell->meta[4], mesh, u, cell->meta[3], threshold, width, kept, k_riesz))
+         return "the Riesz reconstruction failed";
+   } else if (!hybrid_blocks(spectrum, mesh, u, cell->meta[3], threshold, width, kept)) {
+      return "the hybrid reconstruction failed";
+   }
    std::vector<vmesh::GlobalID> gids;
    for (auto& idx : kept.index) gids.push_back(sc->get_velocity_block(popID, idx.data()));
    if (gids.empty()) return "no velocity block is left after the reconstruction";
@@ -185,6 +249,7 @@ const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, in
    ++st.cells;
    st.blocks_before += blocksBefore;
    st.sum_order += cell->order_used;
+   st.sum_k += k_riesz;
    return nullptr;
 }
 
@@ -193,7 +258,7 @@ const char* roundtrip_cell(spatial_cell::SpatialCell* sc, unsigned int popID, in
 
 RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
                                  const std::vector<spatial_cell::SpatialCell*>& cells, unsigned int popID, int max_order,
-                                 double tolerance) {
+                                 double tolerance, bool riesz) {
    RoundTripStats total;
 #ifdef USE_GPU
    // Parameter parsing aborts before this point in GPU builds; kept as a safe no-op.
@@ -202,6 +267,7 @@ RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
    (void)popID;
    (void)max_order;
    (void)tolerance;
+   (void)riesz;
    return total;
 #else
    const auto& species = getObjectWrapper().particleSpecies[popID];
@@ -226,7 +292,7 @@ RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
       #pragma omp for schedule(dynamic)
       for (std::size_t c = 0; c < cells.size(); ++c) {
          if (cells[c]->sysBoundaryFlag == sysboundarytype::DO_NOT_COMPUTE) continue;
-         const char* reason = roundtrip_cell(cells[c], popID, max_order, tolerance, threshold, width, mesh, local);
+         const char* reason = roundtrip_cell(cells[c], popID, max_order, tolerance, riesz, threshold, width, mesh, local);
          if (reason) {
             #pragma omp critical(hermite_roundtrip_failure)
             if (nFailed++ == 0) {
@@ -240,6 +306,7 @@ RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
          total.cells += local.cells;
          total.blocks_before += local.blocks_before;
          total.sum_order += local.sum_order;
+         total.sum_k += local.sum_k;
       }
    }
 
@@ -250,13 +317,15 @@ RoundTripStats hermite_roundtrip(const std::vector<std::uint64_t>& cellIds,
       MPI_Abort(MPI_COMM_WORLD, -1);
    }
 
-   // Sum over the MPI ranks (all values are exact in a double).
-   double sums[3] = {static_cast<double>(total.cells), static_cast<double>(total.blocks_before), total.sum_order};
-   double all[3];
-   MPI_Allreduce(sums, all, 3, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+   // Sum over the MPI ranks (the counts are exact in a double).
+   double sums[4] = {static_cast<double>(total.cells), static_cast<double>(total.blocks_before), total.sum_order,
+                     total.sum_k};
+   double all[4];
+   MPI_Allreduce(sums, all, 4, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
    total.cells = static_cast<std::uint64_t>(all[0]);
    total.blocks_before = static_cast<std::uint64_t>(all[1]);
    total.sum_order = all[2];
+   total.sum_k = all[3];
    return total;
 #endif
 }
